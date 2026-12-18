@@ -5,9 +5,8 @@ const TelegramBot = require('node-telegram-bot-api');
 const app = express();
 app.use(express.json());
 
-// ⚠️ ТЕСТОВЫЙ ТОКЕН — после теста сделай /revoke в @BotFather и замени
+// ⚠️ Токен (после теста сделай /revoke в @BotFather и замени)
 const BOT_TOKEN = '8754357290:AAGMnCUdA-w7KbrrL72qB0V4QoUDhtzZh70';
-// Твой chat_id для уведомлений
 const OWNER_CHAT_ID = '9071273799';
 const PORT = process.env.PORT || 3000;
 
@@ -50,12 +49,12 @@ function auth(req, res, next) {
   next();
 }
 
-/* ---------- /me ---------- */
+/* ---------- /me: баланс 0 по умолчанию ---------- */
 app.post('/me', auth, (req, res) => {
   const u = req.tgUser;
   if (!users[u.id]) {
     users[u.id] = {
-      bal: 1000,
+      bal: 0,
       username: u.username || '',
       firstName: u.first_name || 'Игрок',
       photoUrl: u.photo_url || ''
@@ -81,11 +80,13 @@ app.post('/heartbeat', auth, (req, res) => {
 
 app.get('/online', (req, res) => {
   const now = Date.now();
-  const count = Object.values(onlineMap).filter(t => now - t < 60000).length;
-  res.json({ count });
+  for (const id in onlineMap) {
+    if (now - onlineMap[id] > 60000) delete onlineMap[id];
+  }
+  res.json({ count: Object.keys(onlineMap).length });
 });
 
-/* ---------- /create-invoice (Stars) ---------- */
+/* ---------- /create-invoice (Telegram Stars) ---------- */
 app.post('/create-invoice', auth, async (req, res) => {
   const { amount } = req.body;
   if (!amount || amount < 10) return res.json({ error: 'Минимум 10★' });
@@ -120,7 +121,7 @@ bot.on('successful_payment', (msg) => {
   const bonus = Math.floor(amount * 0.05);
   const total = amount + bonus;
 
-  if (!users[userId]) users[userId] = { bal: 1000 };
+  if (!users[userId]) users[userId] = { bal: 0 };
   users[userId].bal += total;
 
   bot.sendMessage(OWNER_CHAT_ID, `💰 Пополнение\nID: ${userId}\nСумма: ${amount}★ + бонус ${bonus}★`).catch(()=>{});
@@ -142,6 +143,11 @@ app.post('/withdraw', auth, async (req, res) => {
   ).catch(()=>{});
 
   res.json({ ok: true });
+});
+
+/* ---------- /start ---------- */
+bot.onText(/\/start/, (msg) => {
+  bot.sendMessage(msg.chat.id, 'Добро пожаловать в JerUp! Нажми кнопку «Играй!» внизу, чтобы открыть приложение.');
 });
 
 app.listen(PORT, '0.0.0.0', () => {
