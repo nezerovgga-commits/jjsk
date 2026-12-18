@@ -22,8 +22,9 @@ const PORT = process.env.PORT || 3000;
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
 /* ---------- Хранилище ---------- */
-const users = {};
-const onlineMap = {};
+const users = {};        // userId -> { bal, username, firstName, photoUrl }
+const onlineMap = {};    // userId -> timestamp
+const games = {};        // userId -> { bet, mines, field, opened, mult, active }
 const processedCharges = new Set();
 
 /* ---------- Проверка initData ---------- */
@@ -58,9 +59,7 @@ function auth(req, res, next) {
   next();
 }
 
-/* ---------- /me ---------- */
-app.post('/me', auth, (req, res) => {
-  const u = req.tgUser;
+function ensureUser(u) {
   if (!users[u.id]) {
     users[u.id] = {
       bal: 0,
@@ -72,12 +71,24 @@ app.post('/me', auth, (req, res) => {
   users[u.id].username = u.username || users[u.id].username;
   users[u.id].firstName = u.first_name || users[u.id].firstName;
   users[u.id].photoUrl = u.photo_url || users[u.id].photoUrl;
+  return users[u.id];
+}
 
+/* ---------- Множитель (как на клиенте) ---------- */
+function calcMult(n, m) {
+  let x = 1;
+  for (let k = 0; k < n; k++) x *= (25 - k) / (25 - m - k);
+  return n ? Math.floor(x * 97) / 100 : 1;
+}
+
+/* ---------- /me ---------- */
+app.post('/me', auth, (req, res) => {
+  const u = ensureUser(req.tgUser);
   res.json({
-    bal: users[u.id].bal,
-    username: users[u.id].username,
-    firstName: users[u.id].firstName,
-    photoUrl: users[u.id].photoUrl
+    bal: u.bal,
+    username: u.username,
+    firstName: u.firstName,
+    photoUrl: u.photoUrl
   });
 });
 
@@ -95,12 +106,12 @@ app.get('/online', (req, res) => {
   res.json({ count: Object.keys(onlineMap).length });
 });
 
-/* ---------- /create-invoice (Telegram Stars) ---------- */
+/* ---------- /create-invoice ---------- */
 app.post('/create-invoice', auth, async (req, res) => {
   const { amount } = req.body;
   if (!amount || amount < 10) return res.json({ error: 'Минимум 10★' });
 
-  const u = req.tgUser;
+  const u = ensureUser(req.tgUser);
   const payload = `deposit:${u.id}:${amount}:${Date.now()}`;
 
   try {
@@ -119,7 +130,7 @@ app.post('/create-invoice', auth, async (req, res) => {
   }
 });
 
-/* ---------- pre_checkout_query (ОБЯЗАТЕЛЬНО) ---------- */
+/* ---------- pre_checkout_query ---------- */
 bot.on('pre_checkout_query', (query) => {
   bot.answerPreCheckoutQuery(query.id, true).catch(() => {});
 });
@@ -145,23 +156,93 @@ bot.on('successful_payment', (msg) => {
 /* ---------- /withdraw ---------- */
 app.post('/withdraw', auth, async (req, res) => {
   const { amount } = req.body;
-  const u = req.tgUser;
+  const u = ensureUser(req.tgUser);
   if (!amount || amount < 15) return res.json({ error: 'Минимум 15★' });
-  if (!users[u.id] || users[u.id].bal < amount) return res.json({ error: 'Недостаточно звёзд' });
+  if (u.bal < amount) return res.json({ error: 'Недостаточно звёзд' });
 
-  users[u.id].bal -= amount;
+  u.bal -= amount;
 
   await bot.sendMessage(
     OWNER_CHAT_ID,
     `💸 Заявка на вывод\nПользователь: @${u.username || u.id}\nСумма: ${amount}★\nОтправь подарок/деньги вручную.`
   ).catch(()=>{});
 
-  res.json({ ok: true });
+  res.json({ ok: true, bal: u.bal });
+});
+
+/* ---------- МИНЫ: старт ---------- */
+app.post('/mines/start', auth, (req, res) => {
+  const u = ensureUser(req.tgUser);
+  const { bet, mines } = req.body;
+  const b = Math.floor(bet), m = Math.floor(mines);
+
+  if (!b || b < 5 || b > 5000) return res.json({ error: 'Ставка от 5 до 5000' });
+  if (!m || m < 1 || m > 10) return res.json({ error: 'Мин от 1 до 10' });
+  if (u.bal < b) return res.json({ error: 'Недостаточно звёзд' });
+
+  u.bal -= b;
+
+  const field = Array(25).fill(false);
+  let placed = 0;
+  while (placed < m) {
+    const i = crypto.randomInt(25);
+    if (!field[i]) { field[i] = true; placed++; }
+  }
+
+  games[u.id] = { bet: b, mines: m, field, opened: [], mult: 1, active: true };
+
+  res.json({ ok: true, bal: u.bal, mult: 1 });
+});
+
+/* ---------- МИНЫ: открыть клетку ---------- */
+app.post('/mines/open', auth, (req, res) => {
+  const u = ensureUser(req.tgUser);
+  const { cell } = req.body;
+  const g = games[u.id];
+
+  if (!g || !g.active) return res.json({ error: 'Игра не активна' });
+  if (cell == null || cell < 0 || cell > 24) return res.json({ error: 'Некорректная клетка' });
+  if (g.opened.includes(cell)) return res.json({ error: 'Уже открыта' });
+
+  if (g.field[cell]) {
+    // мина — проигрыш
+    g.active = false;
+    res.json({ boom: true, field: g.field, bal: u.bal });
+    return;
+  }
+
+  g.opened.push(cell);
+  g.mult = calcMult(g.opened.length, g.mines);
+
+  if (g.opened.length === 25 - g.mines) {
+    // все безопасные открыты — авто-победа
+    const win = Math.floor(g.bet * g.mult);
+    u.bal += win;
+    g.active = false;
+    res.json({ gem: true, mult: g.mult, bal: u.bal, autoWin: true, win });
+    return;
+  }
+
+  res.json({ gem: true, mult: g.mult, bal: u.bal });
+});
+
+/* ---------- МИНЫ: забрать ---------- */
+app.post('/mines/cashout', auth, (req, res) => {
+  const u = ensureUser(req.tgUser);
+  const g = games[u.id];
+  if (!g || !g.active) return res.json({ error: 'Игра не активна' });
+  if (!g.opened.length) return res.json({ error: 'Откройте хотя бы одну клетку' });
+
+  const win = Math.floor(g.bet * g.mult);
+  u.bal += win;
+  g.active = false;
+
+  res.json({ ok: true, win, mult: g.mult, bal: u.bal, field: g.field });
 });
 
 /* ---------- /start ---------- */
 bot.onText(/\/start/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Добро пожаловать в JerUp! Нажми кнопку «Играй!» внизу, чтобы открыть приложение.');
+  bot.sendMessage(msg.chat.id, 'Добро пожаловать в JerUp! Нажми «Играй!» внизу, чтобы открыть приложение.');
 });
 
 app.listen(PORT, '0.0.0.0', () => {
