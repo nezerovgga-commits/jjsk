@@ -242,9 +242,9 @@ app.post('/mines/cashout', auth, (req, res) => {
 
 /* ---------- /start ---------- */
 bot.onText(/\/start/, (msg) => {
-  bot.sendMessage(msg.chat.id, 'Добро пожаловать в JerUp! Нажми «Играй!» внизу, чтобы открыть приложение.');
-});
-
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on port ${PORT}`);
+  const chatId = msg.chat.id;
+  const photoUrl = 'https://raw.githubusercontent.com/nezerovgga-commits/jerup/main/file_00000000aabc81f488bdd81c888eb18a.png';
+  bot.sendPhoto(chatId, photoUrl, {
+    caption: 'Добро пожаловать в JerUp! Нажми «Играй!» внизу, чтобы открыть приложение.'
+  }).catch(()=>{});
 });
