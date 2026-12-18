@@ -12,12 +12,10 @@ const PORT = process.env.PORT || 3000;
 
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
-/* ---------- Хранилище (в проде — БД) ---------- */
 const users = {};
 const onlineMap = {};
 const processedCharges = new Set();
 
-/* ---------- Проверка initData ---------- */
 function verifyInitData(initData) {
   const params = new URLSearchParams(initData);
   const hash = params.get('hash');
@@ -49,7 +47,6 @@ function auth(req, res, next) {
   next();
 }
 
-/* ---------- /me: баланс 0 по умолчанию ---------- */
 app.post('/me', auth, (req, res) => {
   const u = req.tgUser;
   if (!users[u.id]) {
@@ -72,7 +69,6 @@ app.post('/me', auth, (req, res) => {
   });
 });
 
-/* ---------- /heartbeat и /online ---------- */
 app.post('/heartbeat', auth, (req, res) => {
   onlineMap[req.tgUser.id] = Date.now();
   res.json({ ok: true });
@@ -86,7 +82,6 @@ app.get('/online', (req, res) => {
   res.json({ count: Object.keys(onlineMap).length });
 });
 
-/* ---------- /create-invoice (Telegram Stars) ---------- */
 app.post('/create-invoice', auth, async (req, res) => {
   const { amount } = req.body;
   if (!amount || amount < 10) return res.json({ error: 'Минимум 10★' });
@@ -110,7 +105,6 @@ app.post('/create-invoice', auth, async (req, res) => {
   }
 });
 
-/* ---------- successful_payment ---------- */
 bot.on('successful_payment', (msg) => {
   const chargeId = msg.successful_payment.telegram_payment_charge_id;
   if (processedCharges.has(chargeId)) return;
@@ -128,7 +122,6 @@ bot.on('successful_payment', (msg) => {
   bot.sendMessage(userId, `✅ Пополнено на ${amount}★ + бонус ${bonus}★`).catch(()=>{});
 });
 
-/* ---------- /withdraw ---------- */
 app.post('/withdraw', auth, async (req, res) => {
   const { amount } = req.body;
   const u = req.tgUser;
@@ -145,7 +138,6 @@ app.post('/withdraw', auth, async (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---------- /start ---------- */
 bot.onText(/\/start/, (msg) => {
   bot.sendMessage(msg.chat.id, 'Добро пожаловать в JerUp! Нажми кнопку «Играй!» внизу, чтобы открыть приложение.');
 });
