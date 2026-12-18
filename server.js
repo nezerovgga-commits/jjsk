@@ -5,7 +5,7 @@ const TelegramBot = require('node-telegram-bot-api');
 const app = express();
 app.use(express.json());
 
-// CORS — чтобы Telegram WebView мог обращаться к серверу
+// CORS
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Headers', 'Content-Type');
@@ -117,6 +117,11 @@ app.post('/create-invoice', auth, async (req, res) => {
     console.error(e);
     res.json({ error: 'Ошибка создания счёта' });
   }
+});
+
+/* ---------- pre_checkout_query (ОБЯЗАТЕЛЬНО) ---------- */
+bot.on('pre_checkout_query', (query) => {
+  bot.answerPreCheckoutQuery(query.id, true).catch(() => {});
 });
 
 /* ---------- successful_payment ---------- */
