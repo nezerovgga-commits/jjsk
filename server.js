@@ -122,8 +122,8 @@ async function changeWager(user, delta) {
   else user.wager = next;
 }
 
-function addWin(user, game, prize, amount) {
-  wins.unshift({ name: String(user.first_name || 'Игрок').slice(0, 20), game, prize, amount, at: Date.now() });
+function addWin(user, game, prize, amount, slug = null) {
+  wins.unshift({ name: String(user.first_name || 'Игрок').slice(0, 20), game, prize, amount, slug, photo: user.photo_url || '', at: Date.now() });
   wins.length = Math.min(wins.length, 30);
 }
 
@@ -250,7 +250,7 @@ money('/upgrade/start', async (req, user) => {
       else await setBal(user.id, balance);
       throw error;
     }
-    addWin(user, 'Апгрейд', prizeSlug, prizePrice);
+    addWin(user, 'Апгрейд', prizeSlug, prizePrice, prizeSlug);
   }
   await changeWager(user, -bet);
 
@@ -441,7 +441,7 @@ money('/cases/open', async (req, user) => {
     catch (error) { await setBal(user.id, balance); throw error; }
   }
   await changeWager(user, -box.cost);
-  if (prize.v > box.cost) addWin(user, 'Кейс', stars ? 'Звёзды' : prize.id, prize.v);
+  if (prize.v > box.cost) addWin(user, 'Кейс', stars ? 'Звёзды' : prize.id, prize.v, prize.id);
   return { ok: true, bal, prize: prize.id };
 });
 
