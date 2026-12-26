@@ -152,10 +152,10 @@ const RAW_CASES = {
   snow: [209, { snowglobe: 20, jellybunny: 18, candycane: 16, lolpop: 14, cookieheart: 13, evileye: 10, lovecandle: 7, crystalball: 2 }],
   santa: [219, { gift: 18, bear: 18, rose: 14, cake: 12, snowglobe: 15, jellybunny: 13, candycane: 9, toybear: 1 }],
   candy: [247, { candycane: 24, lolpop: 21, cookieheart: 19, jellybunny: 15, snowglobe: 10, evileye: 7, lovecandle: 3, crystalball: 1 }],
-  tree: [314, { snowglobe: 22.9, candycane: 18, cookieheart: 17, toybear: 14, evileye: 11, lovecandle: 9, crystalball: 5, signetring: 3, plushpepe: 0.1 }],
+  tree: [314, { snowglobe: 22.9, candycane: 18, cookieheart: 17, toybear: 14, evileye: 11, lovecandle: 9, crystalball: 5, signetring: 3 }],
   queen: [418, { snowglobe: 15, jellybunny: 14, candycane: 12, lolpop: 11, cookieheart: 10, evileye: 9, lovecandle: 8, crystalball: 8, toybear: 6, diamondring: 5, sharptongue: 2 }],
   ice: [618, { snowglobe: 20, jellybunny: 17, candycane: 15, lolpop: 14, cookieheart: 12, evileye: 9, lovecandle: 6, crystalball: 3, toybear: 2.5, signetring: 1, diamondring: 0.4, sharptongue: 0.1 }],
-  sugar: [2375, { evileye: 25, lovecandle: 22, crystalball: 18, toybear: 13, signetring: 9, diamondring: 7, sharptongue: 3, vintagecigar: 2, plushpepe: 1 }],
+  sugar: [2170, { evileye: 25, lovecandle: 22, crystalball: 18, toybear: 13, signetring: 9, diamondring: 7, sharptongue: 3, vintagecigar: 2 }],
   vintage: [4750, { toybear: 16, signetring: 16, diamondring: 16, sharptongue: 12, vintagecigar: 12, swisswatch: 12, perfumebottle: 10, nailbracelet: 4, astralshard: 1, durovscap: 1 }],
   clock: [6650, { toybear: 18, diamondring: 16, signetring: 16, swisswatch: 16, vintagecigar: 11, perfumebottle: 10, nailbracelet: 7, astralshard: 3, durovscap: 3 }],
   crystal: [11400, { nailbracelet: 17, astralshard: 17, magicpotion: 16, heroichelmet: 14, scaredcat: 12, durovscap: 10, perfumebottle: 9, plushpepe: 5 }],
@@ -325,11 +325,13 @@ bot.on('successful_payment', msg => withLock(msg.from.id, async () => {
   const chargeId = pay.telegram_payment_charge_id;
   if (!chargeId || pay.currency !== 'XTR' || processedCharges.has(chargeId)) return;
   const amount = Number(pay.total_amount);
-  const bonus = Math.floor(amount * 0.05);
   try {
     const user = await ensureUser(msg.from);
+    const percent = Number(user.deposit_bonus) || 0;
+    const bonus = Math.floor(amount * 0.05) + Math.floor(amount * percent / 100);
     await setBal(user.id, (Number(user.bal) || 0) + amount + bonus);
     processedCharges.add(chargeId);
+    if (percent) must(await supabase.from('users').update({ deposit_bonus: 0 }).eq('id', user.id));
     await changeWager(user, (amount + bonus) * 2);
     bot.sendMessage(OWNER_CHAT_ID, `💰 Пополнение\nID: ${user.id}\nСумма: ${amount}★ + бонус ${bonus}★`).catch(() => {});
     bot.sendMessage(user.id, `✅ Пополнено на ${amount}★ + бонус ${bonus}★`).catch(() => {});
@@ -458,6 +460,80 @@ money('/inventory/sell', async (req, user) => {
   try { await setBal(user.id, bal); }
   catch (error) { await addItem(user.id, item.gift_slug, item.price); throw error; }
   return { ok: true, bal };
+});
+
+/* ---------- Промокоды ---------- */
+
+const promoTries = new Map();
+setInterval(() => promoTries.clear(), 60000).unref();
+
+money('/promo', async (req, user) => {
+  const tries = (promoTries.get(user.id) || 0) + 1;
+  promoTries.set(user.id, tries);
+  if (tries > 5) return { error: 'Слишком много попыток, подождите минуту' };
+  const code = String(req.body.code || '').trim().toUpperCase();
+  if (!/^[A-Z0-9_]{3,24}$/.test(code)) return { error: 'Неверный промокод' };
+  if (user.wager === undefined || user.deposit_bonus === undefined) return { error: 'Промокоды пока не настроены' };
+
+  // очередь по коду, чтобы лимит активаций нельзя было превысить
+  return withLock('promo:' + code, async () => {
+    const promo = must(await supabase.from('promo_codes').select('*').eq('code', code).maybeSingle());
+    if (!promo || (promo.expires_at && Date.parse(promo.expires_at) < Date.now())) return { error: 'Промокод не найден или истёк' };
+    if (must(await supabase.from('promo_uses').select('code').eq('code', code).eq('user_id', user.id).maybeSingle())) {
+      return { error: 'Вы уже активировали этот код' };
+    }
+    if (promo.uses >= promo.max_uses) return { error: 'Активации закончились' };
+    if (promo.type === 'deposit' && Number(user.deposit_bonus) > 0) return { error: 'Сначала используйте прошлый бонус к пополнению' };
+
+    must(await supabase.from('promo_uses').insert({ code, user_id: user.id }));
+    must(await supabase.from('promo_codes').update({ uses: promo.uses + 1 }).eq('code', code));
+
+    if (promo.type === 'deposit') {
+      must(await supabase.from('users').update({ deposit_bonus: promo.value }).eq('id', user.id));
+      return { ok: true, bal: Number(user.bal) || 0, message: `+${promo.value}% к следующему пополнению` };
+    }
+    await changeWager(user, promo.value * 2);
+    const bal = (Number(user.bal) || 0) + promo.value;
+    await setBal(user.id, bal);
+    return { ok: true, bal, message: `Начислено ${promo.value}★` };
+  });
+});
+
+// Команды доступны только владельцу в личном чате с ботом
+const isOwner = msg => String(msg.from.id) === String(OWNER_CHAT_ID) && msg.chat.type === 'private';
+const reply = (msg, text) => bot.sendMessage(msg.chat.id, text).catch(() => {});
+function ownerCommand(regex, handler) {
+  bot.onText(regex, async (msg, match) => {
+    if (!isOwner(msg)) return;
+    try { await handler(msg, match); }
+    catch (error) { console.error('promo command:', error); reply(msg, 'Ошибка: ' + error.message); }
+  });
+}
+
+ownerCommand(/^\/promo(?:\s+(.*))?$/, async (msg, match) => {
+  const [type, v, u, d, custom] = String(match[1] || '').trim().split(/\s+/);
+  const value = Number(v), maxUses = Number(u), days = Number(d || 0);
+  const code = (custom || crypto.randomBytes(4).toString('hex')).toUpperCase();
+  const valid = (type === 'stars' || type === 'deposit') && Number.isInteger(value) && value >= 1 &&
+    value <= (type === 'stars' ? 100000 : 100) && Number.isInteger(maxUses) && maxUses >= 1 &&
+    Number.isInteger(days) && days >= 0 && days <= 365 && /^[A-Z0-9_]{3,24}$/.test(code);
+  if (!valid) return reply(msg, 'Как создать:\n/promo stars 50 100 — 50★, 100 активаций\n/promo deposit 20 50 — +20% к пополнению\n/promo stars 50 100 7 NEWYEAR — на 7 дней, свой код (0 дней = бессрочно)\n\n/promos — список\n/delpromo КОД — удалить');
+  must(await supabase.from('promo_codes').insert({
+    code, type, value, max_uses: maxUses, uses: 0,
+    expires_at: days ? new Date(Date.now() + days * 86400000).toISOString() : null
+  }));
+  reply(msg, `✅ Промокод ${code}\n${type === 'stars' ? value + '★' : '+' + value + '% к пополнению'}\nАктиваций: ${maxUses}\nСрок: ${days ? days + ' дн.' : 'бессрочно'}`);
+});
+
+ownerCommand(/^\/promos$/, async msg => {
+  const list = must(await supabase.from('promo_codes').select('*').order('code')) || [];
+  reply(msg, list.slice(0, 50).map(x => `${x.code}: ${x.type === 'stars' ? x.value + '★' : '+' + x.value + '%'} (${x.uses}/${x.max_uses})`).join('\n') || 'Промокодов нет');
+});
+
+ownerCommand(/^\/delpromo\s+(\S+)$/, async (msg, match) => {
+  const code = match[1].toUpperCase();
+  must(await supabase.from('promo_codes').delete().eq('code', code));
+  reply(msg, `Код ${code} удалён`);
 });
 
 /* ---------- /start и запуск ---------- */
